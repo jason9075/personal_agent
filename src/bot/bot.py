@@ -673,15 +673,16 @@ async def _run(token: str) -> None:
     web_app = create_app(WORKFLOW_DB_PATH, SCHEDULE_DB_PATH, WORKFLOW_TRACE_DB_PATH, scheduler=scheduler)
     uvicorn_config = uvicorn.Config(
         web_app,
-        host="0.0.0.0",
+        host="127.0.0.1",
         port=WEB_PORT,
+        proxy_headers=False,
         log_level="warning",
     )
     web_server = uvicorn.Server(uvicorn_config)
     # Prevent uvicorn from overriding discord.py's signal handlers
     web_server.config.install_signal_handlers = False  # type: ignore[attr-defined]
 
-    logger.info("Starting web server on port %s", WEB_PORT)
+    logger.info("Starting web server on 127.0.0.1:%s", WEB_PORT)
     await asyncio.gather(
         client.start(token),
         web_server.serve(),
