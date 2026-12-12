@@ -11,7 +11,9 @@ cp .env.example .env
 just bot
 ```
 
-Open `http://localhost:8765` to edit the workflow graph.
+Open `http://localhost:8765` to edit the workflow graph. The web UI and job
+controls listen on `127.0.0.1`. Node code, hook, and prompt previews only read
+files that resolve inside `nodes/`.
 
 ## Bose YouTube playback
 

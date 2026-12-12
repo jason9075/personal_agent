@@ -9,11 +9,12 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from ..bot.engine import execute_workflow
-from ..bot.prompts import build_runtime_context, compose_prompt, load_engine_system_prompt, load_prompt_path
+from ..bot.prompts import build_runtime_context, compose_prompt, load_engine_system_prompt
 from ..bot.reminder_db import (
     Reminder,
     ReminderEvent,
@@ -44,6 +45,7 @@ from ..bot.workflow_db import (
     get_node,
     list_nodes,
     load_workflow_graph,
+    resolve_node_path,
     upsert_edge,
     upsert_node,
 )
@@ -69,11 +71,21 @@ def create_app(
     scheduler: FinanceScheduler | None = None,
 ) -> FastAPI:
     app = FastAPI(title="personal_agent workflow", docs_url="/docs")
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1"])
     app.mount("/static", StaticFiles(directory=_STATIC_DIR), name="static")
     workflow_trace_db_path = trace_db_path or schedule_db_path.with_name("workflow_trace.sqlite3")
 
     @app.middleware("http")
-    async def disable_cache(request: Request, call_next):  # type: ignore[unused-ignore]
+    async def protect_local_ui(request: Request, call_next):  # type: ignore[unused-ignore]
+        if request.method not in {"GET", "HEAD", "OPTIONS"}:
+            origin = request.headers.get("origin")
+            expected_origin = f"{request.url.scheme}://{request.url.netloc}"
+            fetch_site = request.headers.get("sec-fetch-site")
+            if (
+                (origin is not None and origin != expected_origin)
+                or fetch_site in {"same-site", "cross-site"}
+            ):
+                return JSONResponse({"detail": "Cross-origin request rejected"}, status_code=403)
         response = await call_next(request)
         response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
         response.headers["Pragma"] = "no-cache"
@@ -148,6 +160,11 @@ def create_app(
             )
         except (TypeError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc))
+
+        for field in ("executor_path", "pre_hook_path", "post_hook_path", "node_prompt_path"):
+            value = getattr(node, field)
+            if value and resolve_node_path(_REPO_ROOT, value) is None:
+                raise HTTPException(status_code=422, detail=f"{field} must resolve inside nodes/")
 
         upsert_node(workflow_db_path, node)
         return JSONResponse({"status": "ok", "id": node_id})
@@ -566,10 +583,15 @@ def _node_to_dict(node: WorkflowNode) -> dict[str, Any]:
 def _safe_prompt_preview(path_str: str | None) -> str:
     if not path_str:
         return ""
+    path = resolve_node_path(_REPO_ROOT, path_str)
+    if path is None:
+        return "[prompt load error] path must resolve inside nodes/"
     try:
-        return load_prompt_path(path_str)
-    except RuntimeError as exc:
-        return f"[prompt load error] {exc}"
+        if path.is_file():
+            return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        pass
+    return "[prompt load error] prompt is missing or unreadable"
 
 
 def _safe_engine_prompt() -> str:
@@ -601,13 +623,18 @@ def _build_run_output_preview(node: WorkflowNode) -> str:
     return "{RUN_OUTPUT}"
 
 
-def _read_code_file(path_str: Any) -> str:
-    if not path_str:
+def _read_code_file(path_str: str | bool | None) -> str:
+    if not isinstance(path_str, str) or not path_str:
         return "(none)"
-    path = _REPO_ROOT / str(path_str)
-    if not path.exists():
-        return f"(missing) {path_str}"
-    return path.read_text(encoding="utf-8")
+    path = resolve_node_path(_REPO_ROOT, path_str)
+    if path is None:
+        return "(path must resolve inside nodes/)"
+    try:
+        if path.is_file():
+            return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeError):
+        return "(unreadable)"
+    return f"(missing) {path_str}"
 
 
 def _resolve_node_tools(node: WorkflowNode, workflow_db_path: Path) -> list[str]:

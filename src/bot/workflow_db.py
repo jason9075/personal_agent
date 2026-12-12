@@ -603,18 +603,36 @@ def delete_edge(db_path: Path, edge_id: int) -> None:
         conn.commit()
 
 
+def resolve_node_path(repo_root: Path, path: str | Path) -> Path | None:
+    """Resolve a path only if its target is below the repository's nodes directory."""
+    try:
+        root = repo_root.resolve()
+        nodes_dir = root / "nodes"
+        resolved = (root / path).resolve()
+    except (OSError, RuntimeError, ValueError):
+        return None
+    if resolved == nodes_dir or not resolved.is_relative_to(nodes_dir):
+        return None
+    return resolved
+
+
 def scan_node_hooks(repo_root: Path, node_executor_path: str) -> tuple[str | None, str | None, str | None]:
-    executor = repo_root / node_executor_path
-    if not executor.exists():
+    executor = resolve_node_path(repo_root, node_executor_path)
+    if executor is None or not executor.is_file():
         return None, None, None
-    node_dir = executor.parent
-    pre_hook = node_dir / "pre_hook.py"
-    run_py = node_dir / "run.py"
-    post_hook = node_dir / "post_hook.py"
+
+    node_dir = (repo_root.resolve() / node_executor_path).parent
+
+    def find_hook(name: str) -> str | None:
+        path = resolve_node_path(repo_root, node_dir / name)
+        if path is None or not path.is_file():
+            return None
+        return str(path.relative_to(repo_root.resolve()))
+
     return (
-        str(pre_hook.relative_to(repo_root)) if pre_hook.exists() else None,
-        str(run_py.relative_to(repo_root)) if run_py.exists() else None,
-        str(post_hook.relative_to(repo_root)) if post_hook.exists() else None,
+        find_hook("pre_hook.py"),
+        find_hook("run.py"),
+        find_hook("post_hook.py"),
     )
 
 
